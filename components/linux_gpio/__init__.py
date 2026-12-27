@@ -1,9 +1,12 @@
 import logging
 import re
+from pathlib import Path
+from runpy import run_path
 
 from esphome import pins
 import esphome.codegen as cg
 import esphome.config_validation as cv
+from esphome.components.host.gpio import HostGPIOPin
 from esphome.const import (
     CONF_ID,
     CONF_INPUT,
@@ -25,10 +28,6 @@ CONF_CHIP = "chip"
 DEFAULT_CHIP = "/dev/gpiochip0"
 CONF_DEBOUNCE_US = "debounce_us"
 
-linux_gpio_ns = cg.esphome_ns.namespace("linux_gpio")
-LinuxGPIOPin = linux_gpio_ns.class_("LinuxGPIOPin", cg.InternalGPIOPin)
-
-
 # Top-level config is currently a no-op marker so this module gets imported.
 # Importing the module triggers the pin-schema overrides below; without it,
 # the stock host stub schema (HostGPIOPin) wins.
@@ -40,6 +39,7 @@ async def to_code(config):
     # (GPIOAlertThread); link against pthread. No external GPIO library is
     # used -- the implementation talks to the kernel chardev v2 ABI directly.
     cg.add_build_flag("-pthread")
+    run_path(Path(__file__).parents[1] / "linux_compat/build.py")
 
 
 def _translate_pin(value):
@@ -77,7 +77,7 @@ def validate_chip_path(value):
 
 
 LINUX_GPIO_PIN_SCHEMA = pins.gpio_base_schema(
-    LinuxGPIOPin,
+    HostGPIOPin,
     validate_gpio_pin,
     modes=[CONF_INPUT, CONF_OUTPUT, CONF_OPEN_DRAIN, CONF_PULLUP, CONF_PULLDOWN],
 ).extend(
@@ -107,8 +107,7 @@ async def linux_gpio_pin_to_code(config):
 # Replace the stock host pin registration. ESPHome's pin schemas dispatch on
 # CORE.target_platform ("host") via PIN_SCHEMA_REGISTRY. Overriding the "host"
 # slot routes every bare pin config (e.g. pulse_counter, gpio.binary_sensor,
-# gpio.switch, dallas, rotary_encoder) through LinuxGPIOPin instead of the
-# broken HostGPIOPin stub.
+# gpio.switch, dallas, rotary_encoder) through the Linux chardev implementation.
 pins.PIN_SCHEMA_REGISTRY["host"] = (
     linux_gpio_pin_to_code,
     LINUX_GPIO_PIN_SCHEMA,

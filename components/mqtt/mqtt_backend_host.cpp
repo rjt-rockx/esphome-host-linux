@@ -162,6 +162,24 @@ bool MQTTBackendHost::publish(const char *topic, const char *payload, size_t len
   return true;
 }
 
+bool MQTTBackendHost::publish_tracked(const MQTTMessage &message) {
+  std::lock_guard<std::mutex> g(this->mu_);
+  // Serialize the early PUBACK with recording its packet id. QoS 0 only
+  // confirms queuing, so the shutdown message always uses at least QoS 1.
+  std::lock_guard<std::mutex> ack(this->ack_mu_);
+  this->acknowledged_ = false;
+  this->tracked_mid_ = 0;
+  if (this->mosq_ == nullptr)
+    return false;
+  int mid = 0;
+  int rc = mosquitto_publish(this->mosq_, &mid, message.topic.c_str(), message.payload.size(), message.payload.data(),
+                             message.qos == 0 ? 1 : message.qos, message.retain);
+  if (rc != MOSQ_ERR_SUCCESS)
+    return false;
+  this->tracked_mid_ = mid;
+  return true;
+}
+
 void MQTTBackendHost::s_on_connect(::mosquitto *, void *userdata, int rc) {
   auto *self = static_cast<MQTTBackendHost *>(userdata);
   if (rc == 0) {
@@ -197,6 +215,13 @@ void MQTTBackendHost::s_on_unsubscribe(::mosquitto *, void *userdata, int mid) {
 
 void MQTTBackendHost::s_on_publish(::mosquitto *, void *userdata, int mid) {
   auto *self = static_cast<MQTTBackendHost *>(userdata);
+  {
+    std::lock_guard<std::mutex> ack(self->ack_mu_);
+    if (self->tracked_mid_ == mid) {
+      self->acknowledged_ = true;
+      self->tracked_mid_ = 0;
+    }
+  }
   if (self->on_publish_)
     self->on_publish_(static_cast<uint16_t>(mid));
 }

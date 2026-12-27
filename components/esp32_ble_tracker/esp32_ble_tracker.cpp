@@ -299,8 +299,39 @@ void ESP32BLETracker::dump_config() {
     ESP_LOGCONFIG(TAG, "  Adapter: %s", this->hci_device_name_.c_str());
     ESP_LOGCONFIG(TAG, "  Active scan: %s", this->scan_active_ ? "yes" : "no");
   }
-  ESP_LOGCONFIG(TAG, "  Listeners: %zu", this->listeners_.size());
+  ESP_LOGCONFIG(TAG, "  Listeners: %zu", this->listeners_.size() + this->sensor_listeners_.size());
 }
+
+// BlueZ provides parsed fields. Keep the existing GATT client and proxy view
+// and translate once per advertisement for ESPHome's platform-neutral sensors.
+class SensorAdvertisement : public ble_device_base::ESPBTDevice {
+ public:
+  explicit SensorAdvertisement(const esp32_ble_tracker::ESPBTDevice &device) {
+    ble_device_base::uint64_to_mac_msb_first(device.address_uint64(), this->address_);
+    this->rssi_ = device.get_rssi();
+    this->name_len_ = std::min<size_t>(MAX_ADV_NAME_LEN, device.get_name().size());
+    std::memcpy(this->name_, device.get_name().data(), this->name_len_);
+    this->tx_powers_ = device.get_tx_powers();
+    this->appearance_ = device.get_appearance();
+    this->ad_flag_ = device.get_ad_flag();
+    for (const auto &uuid : device.get_service_uuids())
+      this->service_uuids_.push_back(convert_uuid_(uuid));
+    for (const auto &field : device.get_manufacturer_datas())
+      this->manufacturer_datas_.push_back({convert_uuid_(field.uuid), field.data});
+    for (const auto &field : device.get_service_datas())
+      this->service_datas_.push_back({convert_uuid_(field.uuid), field.data});
+  }
+
+ private:
+  static ble_device_base::ESPBTUUID convert_uuid_(const esp32_ble::ESPBTUUID &uuid) {
+    using UUID = ble_device_base::ESPBTUUID;
+    if (uuid.length() == 2)
+      return UUID::from_uint16(uuid.get_16bit());
+    if (uuid.length() == 4)
+      return UUID::from_uint32(uuid.get_32bit());
+    return UUID::from_raw(uuid.raw());
+  }
+};
 
 void ESP32BLETracker::loop() {
   std::deque<ESPBTDevice> drained;
@@ -309,6 +340,11 @@ void ESP32BLETracker::loop() {
     drained.swap(this->queue_);
   }
   for (auto &device : drained) {
+    if (!this->sensor_listeners_.empty()) {
+      SensorAdvertisement advertisement(device);
+      for (auto *listener : this->sensor_listeners_)
+        listener->parse_device(advertisement);
+    }
     for (auto *listener : this->listeners_) {
       listener->parse_device(device);
     }

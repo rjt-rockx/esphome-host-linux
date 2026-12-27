@@ -8,6 +8,7 @@ Also neutralizes the cv.only_on(...) gate in `web_server` so the stock
 """
 
 from pathlib import Path
+from runpy import run_path
 
 import esphome.codegen as cg
 import esphome.config_validation as cv
@@ -35,6 +36,30 @@ web_server_base_ns = cg.esphome_ns.namespace("web_server_base")
 WebServerBase = web_server_base_ns.class_("WebServerBase")
 
 CONF_WEB_SERVER_BASE_ID = "web_server_base_id"
+MAX_ORIGIN_LENGTH = 127
+
+
+def add_httpd_clients(count, consumer):
+    from esphome.components import socket
+
+    socket.consume_sockets(count, consumer)({})
+
+
+def _final_validate(config):
+    # The host HTTP shim implements basic auth only.
+    if not CORE.is_host:
+        return config
+    import esphome.final_validate as fv
+
+    auth = fv.full_config.get().get("web_server", {}).get("auth") or {}
+    if str(auth.get("type", "")).lower() == "digest":
+        raise cv.Invalid(
+            "web_server auth type 'digest' is not supported on host; use 'type: basic'"
+        )
+    return config
+
+
+FINAL_VALIDATE_SCHEMA = _final_validate
 
 
 def _consume_web_server_base_sockets(config):
@@ -85,17 +110,7 @@ async def to_code(config):
         cg.add_define("WEB_SERVER_DEFAULT_HEADERS_COUNT", 1)
         # pthread for the std::thread accept loop.
         cg.add_build_flag("-pthread")
-        # Pre-script that injects USE_HOST branches into web_server.h /
-        # list_entities.{h,cpp} before PIO compiles them. Idempotent.
-        script_dst = CORE.relative_build_path("patch_web_server.py")
-        copy_file_if_changed(
-            Path(__file__).parent / "patch_web_server.py.script", script_dst
-        )
-        existing = CORE.platformio_options.get("extra_scripts", []) or []
-        if "pre:patch_web_server.py" not in existing:
-            CORE.add_platformio_option(
-                "extra_scripts", ["pre:patch_web_server.py"]
-            )
+        run_path(Path(__file__).parents[1] / "linux_compat/build.py")
         return
 
     if CORE.is_esp32:

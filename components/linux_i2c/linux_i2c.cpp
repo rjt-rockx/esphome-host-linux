@@ -36,20 +36,8 @@ void LinuxI2CBus::dump_config() {
   ESP_LOGCONFIG(TAG, "Linux I2C Bus:");
   ESP_LOGCONFIG(TAG, "  Device: %s", this->device_path_.c_str());
   ESP_LOGCONFIG(TAG, "  Scan: %s", YESNO(this->scan_));
-  if (this->scan_) {
-    ESP_LOGI(TAG, "Results from i2c bus scan:");
-    if (scan_results_.empty()) {
-      ESP_LOGI(TAG, "Found no i2c devices!");
-    } else {
-      for (const auto &s : scan_results_) {
-        if (s.second) {
-          ESP_LOGI(TAG, "Found i2c device at address 0x%02X", s.first);
-        } else {
-          ESP_LOGE(TAG, "Unknown error at address 0x%02X", s.first);
-        }
-      }
-    }
-  }
+  if (this->scan_)
+    this->dump_scan_results_();
 }
 
 i2c::ErrorCode LinuxI2CBus::write_readv(uint8_t address, const uint8_t *write_buffer, size_t write_count,

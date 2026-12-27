@@ -6,6 +6,7 @@
 #include "esphome/core/helpers.h"
 #include "esphome/core/string_ref.h"
 
+#include <sys/uio.h>
 #include <atomic>
 #include <cstdint>
 #include <functional>
@@ -20,7 +21,7 @@
 
 #ifdef USE_WEBSERVER
 #include "esphome/components/json/json_util.h"
-#include "esphome/components/web_server/list_entities.h"
+#include "stream_head.h"
 #endif
 
 namespace esphome {
@@ -60,6 +61,10 @@ class AsyncWebParameter {
   std::string name_;
   std::string value_;
 };
+
+// web_server reads headers through the Arduino-style getHeader() on every
+// non-ESP32 platform, host included.
+using AsyncWebHeader = AsyncWebParameter;
 
 class AsyncWebServerResponse {
  public:
@@ -137,8 +142,7 @@ class AsyncWebServerResponseProgmem : public AsyncWebServerResponse {
 class AsyncWebServerRequest {
   friend class AsyncWebServer;
 #ifdef USE_WEBSERVER
-  friend class AsyncEventSource;
-  friend class AsyncEventSourceResponse;
+  friend class AsyncStreamResponse;
 #endif
 
  public:
@@ -160,9 +164,11 @@ class AsyncWebServerRequest {
   const std::string &body() const { return this->body_; }
 
 #ifdef USE_WEBSERVER_AUTH
-  bool authenticate(const char *username, const char *password) const;
+  // Basic auth: compares the Authorization header with base64("user:pass").
+  bool authenticate(const char *basic_auth_hash) const;
+  // Replies 401 with a Basic challenge.
   // NOLINTNEXTLINE(readability-identifier-naming)
-  void requestAuthentication(const char *realm = nullptr) const;
+  void requestAuthentication(const char *realm = nullptr);
 #endif
 
   void redirect(const std::string &url);
@@ -218,6 +224,14 @@ class AsyncWebServerRequest {
   optional<std::string> get_header(const char *name) const;
   // NOLINTNEXTLINE(readability-identifier-naming)
   bool hasHeader(const char *name) const { return this->get_header(name).has_value(); }
+  // Pointer stays valid for the lifetime of the request.
+  // NOLINTNEXTLINE(readability-identifier-naming)
+  const AsyncWebHeader *getHeader(const char *name) {
+    auto value = this->get_header(name);
+    if (!value.has_value())
+      return nullptr;
+    return &this->header_cache_.emplace_back(name, std::move(*value));
+  }
 
   int get_fd() const { return this->fd_; }
 
@@ -239,6 +253,7 @@ class AsyncWebServerRequest {
   std::map<std::string, std::string, std::less<>> headers_;
   std::string body_;
   std::vector<AsyncWebParameter *> params_;
+  std::list<AsyncWebHeader> header_cache_;
   AsyncWebServerResponse *rsp_{nullptr};
   std::vector<std::pair<std::string, std::string>> response_extra_headers_{};
   int response_code_{200};
@@ -298,100 +313,34 @@ class AsyncWebServer {
 };
 
 #ifdef USE_WEBSERVER
+using web_server_base::HttpHeader;
 
-class AsyncEventSource;
-class AsyncEventSourceResponse;
-
-using message_generator_t = json::SerializationBuffer<>(esphome::web_server::WebServer *, void *);
-
-struct DeferredEvent {
-  friend class AsyncEventSourceResponse;
+class AsyncStreamResponse {
+ public:
+  ~AsyncStreamResponse() { this->close(); }
+  void begin(AsyncWebServerRequest *request, const char *status, const char *content_type,
+             std::span<const HttpHeader> headers, const char *body = nullptr);
+  ssize_t write(struct iovec *iov, int count);
+  ssize_t write(const void *data, size_t len);
+  void close();
+  void loop() {}
+  bool is_attached() const { return this->fd_ >= 0; }
+  bool is_connected() const { return this->fd_ >= 0; }
+  bool is_closing() const { return this->fd_ < 0; }
+  bool safe_to_delete() const { return this->fd_ < 0; }
+  int log_id() const { return this->fd_; }
 
  protected:
-  void *source_;
-  message_generator_t *message_generator_;
-
- public:
-  DeferredEvent(void *source, message_generator_t *message_generator)
-      : source_(source), message_generator_(message_generator) {}
-  bool operator==(const DeferredEvent &other) const {
-    return source_ == other.source_ && message_generator_ == other.message_generator_;
-  }
-};
-
-class AsyncEventSourceResponse {
-  friend class AsyncEventSource;
-
- public:
-  bool try_send_nodefer(const char *message, const char *event = nullptr, uint32_t id = 0, uint32_t reconnect = 0);
-  void deferrable_send_state(void *source, const char *event_type, message_generator_t *message_generator);
-  void loop();
-
- protected:
-  AsyncEventSourceResponse(AsyncWebServerRequest *request, AsyncEventSource *server,
-                           esphome::web_server::WebServer *ws);
-
-  bool send_raw_(const std::string &chunk);
-  void deq_push_back_with_dedup_(void *source, message_generator_t *message_generator);
-  void process_deferred_queue_();
-  void process_buffer_();
-
-  AsyncEventSource *server_;
   int fd_{-1};
-  std::mutex fd_mu_;
-  std::vector<DeferredEvent> deferred_queue_;
-  esphome::web_server::WebServer *web_server_;
-  // Walks entity types and queues a deferred state event per entity.
-  esphome::web_server::ListEntitiesIterator entities_iterator_;
-  std::string event_buffer_;
-  size_t event_bytes_sent_{0};
+  web_server_base::StallClock stall_;
+  bool stall_or_close_(const LogString *reason);
 };
-
-using AsyncEventSourceClient = AsyncEventSourceResponse;
-
-class AsyncEventSource : public AsyncWebHandler {
-  friend class AsyncEventSourceResponse;
-  using connect_handler_t = std::function<void(AsyncEventSourceClient *)>;
-
- public:
-  AsyncEventSource(std::string url, esphome::web_server::WebServer *ws) : url_(std::move(url)), web_server_(ws) {}
-  ~AsyncEventSource() override;
-
-  // NOLINTNEXTLINE(readability-identifier-naming)
-  bool canHandle(AsyncWebServerRequest *request) const override {
-    if (request->method() != HTTP_GET)
-      return false;
-    char buf[AsyncWebServerRequest::URL_BUF_SIZE];
-    return request->url_to(buf) == this->url_;
-  }
-  // NOLINTNEXTLINE(readability-identifier-naming)
-  void handleRequest(AsyncWebServerRequest *request) override;
-  // NOLINTNEXTLINE(readability-identifier-naming)
-  void onConnect(connect_handler_t &&cb) { this->on_connect_ = std::move(cb); }
-  // NOLINTNEXTLINE(readability-identifier-naming)
-  void onDisconnect(std::function<void(AsyncEventSourceClient *)> &&cb) { this->on_disconnect_ = std::move(cb); }
-
-  void try_send_nodefer(const char *message, const char *event = nullptr, uint32_t id = 0, uint32_t reconnect = 0);
-  void deferrable_send_state(void *source, const char *event_type, message_generator_t *message_generator);
-  bool loop();
-  bool empty() { return this->count() == 0; }
-  size_t count() const { return this->sessions_.size(); }
-
- protected:
-  std::string url_;
-  std::vector<AsyncEventSourceResponse *> sessions_;
-  std::mutex sessions_mu_;
-  connect_handler_t on_connect_{};
-  std::function<void(AsyncEventSourceClient *)> on_disconnect_{};
-  esphome::web_server::WebServer *web_server_;
-};
-
-#endif  // USE_WEBSERVER
-
+#else
 struct HttpHeader {
   const char *name;
   const char *value;
 };
+#endif
 
 #ifndef WEB_SERVER_DEFAULT_HEADERS_COUNT
 #define WEB_SERVER_DEFAULT_HEADERS_COUNT 1
@@ -400,7 +349,7 @@ struct HttpHeader {
 class DefaultHeaders {
   friend class AsyncWebServerRequest;
 #ifdef USE_WEBSERVER
-  friend class AsyncEventSourceResponse;
+  friend class AsyncStreamResponse;
 #endif
 
  public:

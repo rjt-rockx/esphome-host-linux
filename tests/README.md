@@ -50,7 +50,7 @@ tests/unit/run.sh
 ## Tier 2 — config (`tests/config`)
 
 Drives `esphome config` (schema + final validation; no compile) over every
-`examples/*.yaml` and the curated fixtures. Needs only `pip install esphome`.
+`examples/*.yaml` and the curated fixtures. Needs only `pip install -r requirements.txt`.
 
 ```bash
 ESPHOME=/path/to/esphome python3 tests/config/run.py

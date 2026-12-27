@@ -8,19 +8,19 @@ This shadow:
 2. Re-executes the stock __init__.py inside this module so its schema, helpers,
    and to_code coroutine pass through verbatim.
 3. Wraps to_code so on host it also copies mqtt_backend_host.{cpp,h} into the
-   build and registers a pre-script that patches mqtt_client.{h,cpp} to use the
+   build and patches the generated mqtt_client.h to use the
    host backend.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
+from runpy import run_path
 
 import esphome as _esphome
 import esphome.codegen as cg
 import esphome.config_validation as cv
 from esphome.core import CORE
-from esphome.helpers import copy_file_if_changed
 
 CODEOWNERS = ["@rjt-rockx"]
 
@@ -59,14 +59,19 @@ __path__ = [str(_upstream_dir)]
 # discovery and esphome.h codegen find them.
 _shadow_dir = Path(__file__).parent
 _upstream_marker = _shadow_dir / ".upstream_synced"
+import filecmp as _filecmp  # noqa: E402
 import shutil as _shutil  # noqa: E402
+
+# Compare contents, not mtimes: wheels carry their build-time mtimes, so after
+# a `pip install -U esphome` the copies from the previous version look newer
+# and would otherwise be kept.
 for _entry in _upstream_dir.iterdir():
     if not _entry.is_file():
         continue
     if _entry.suffix in (".py",):
         continue
     _dst = _shadow_dir / _entry.name
-    if not _dst.exists() or _dst.stat().st_mtime < _entry.stat().st_mtime:
+    if not _dst.exists() or not _filecmp.cmp(_entry, _dst, shallow=False):
         _shutil.copy2(_entry, _dst)
 _upstream_marker.write_text(str(_esphome.__file__))
 
@@ -82,27 +87,14 @@ _upstream_to_code = to_code  # noqa: F821 — defined by exec above.
 
 
 async def to_code(config):  # noqa: F811 — override upstream coroutine.
+    if CORE.is_host:
+        # Upstream SplitDefault has no entry for the host.
+        config.setdefault(CONF_MAX_PAYLOAD_SIZE, 32768)
     await _upstream_to_code(config)
 
     if not CORE.is_host:
         return
 
     cg.add_build_flag("-pthread")
-    # Link libmosquitto. add_library() resolves against PIO's registry, which
-    # has no "mosquitto" package, so pass the system lib via a raw -l flag.
-    CORE.add_platformio_option("build_flags", ["-lmosquitto"])
-
-    # The pre-script is what actually drops upstream-mqtt sources and our
-    # host backend into the build dir, after copy_src_tree has settled. It
-    # also patches mqtt_client.{h,cpp} to use MQTTBackendHost.
-    script_dst = CORE.relative_build_path("patch_web_server.py")
-    script_src = (
-        Path(__file__).parent.parent
-        / "web_server_base"
-        / "patch_web_server.py.script"
-    )
-    if script_src.exists():
-        copy_file_if_changed(script_src, script_dst)
-        existing = CORE.platformio_options.get("extra_scripts", []) or []
-        if "pre:patch_web_server.py" not in existing:
-            CORE.add_platformio_option("extra_scripts", ["pre:patch_web_server.py"])
+    cg.add_build_flag("-lmosquitto")
+    run_path(Path(__file__).parents[1] / "linux_compat/build.py")

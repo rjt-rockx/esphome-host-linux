@@ -16,7 +16,7 @@
 #include <cstring>
 
 namespace esphome {
-namespace linux_gpio {
+namespace host {
 
 static const char *const TAG = "linux_gpio";
 
@@ -50,7 +50,7 @@ static void apply_line_config_(struct gpio_v2_line_config &cfg, uint64_t flags, 
   cfg.num_attrs = n;
 }
 
-int LinuxGPIOPin::open_chip_(const std::string &path) {
+int HostGPIOPin::open_chip_(const std::string &path) {
   for (const auto &entry : chip_cache_()) {
     if (entry.path == path)
       return entry.fd;
@@ -69,7 +69,7 @@ int LinuxGPIOPin::open_chip_(const std::string &path) {
   return fd;
 }
 
-uint64_t LinuxGPIOPin::build_line_flags_(gpio::Flags flags) {
+uint64_t HostGPIOPin::build_line_flags_(gpio::Flags flags) {
   uint64_t lf = 0;
   if (flags & gpio::FLAG_INPUT)
     lf |= GPIO_V2_LINE_FLAG_INPUT;
@@ -84,7 +84,7 @@ uint64_t LinuxGPIOPin::build_line_flags_(gpio::Flags flags) {
   return lf;
 }
 
-void LinuxGPIOPin::claim_line_(gpio::Flags flags) {
+void HostGPIOPin::claim_line_(gpio::Flags flags) {
   if (this->chip_fd_ < 0)
     this->chip_fd_ = open_chip_(this->chip_path_);
   if (this->chip_fd_ < 0)
@@ -118,11 +118,11 @@ void LinuxGPIOPin::claim_line_(gpio::Flags flags) {
   this->flags_ = flags;
 }
 
-void LinuxGPIOPin::setup() { this->pin_mode(this->flags_); }
+void HostGPIOPin::setup() { this->pin_mode(this->flags_); }
 
-void LinuxGPIOPin::pin_mode(gpio::Flags flags) { this->claim_line_(flags); }
+void HostGPIOPin::pin_mode(gpio::Flags flags) { this->claim_line_(flags); }
 
-bool LinuxGPIOPin::digital_read() {
+bool HostGPIOPin::digital_read() {
   if (this->line_fd_ < 0)
     return this->inverted_;
 
@@ -135,7 +135,7 @@ bool LinuxGPIOPin::digital_read() {
   return bool(vals.bits & 1) != this->inverted_;
 }
 
-void LinuxGPIOPin::digital_write(bool value) {
+void HostGPIOPin::digital_write(bool value) {
   if (this->line_fd_ < 0)
     return;
 
@@ -150,7 +150,7 @@ void LinuxGPIOPin::digital_write(bool value) {
     ESP_LOGW(TAG, "SET_VALUES pin=%u failed: %s", this->pin_, strerror(errno));
 }
 
-void LinuxGPIOPin::attach_interrupt(void (*func)(void *), void *arg, gpio::InterruptType type) const {
+void HostGPIOPin::attach_interrupt_(void (*func)(void *), void *arg, gpio::InterruptType type) const {
   if (this->chip_fd_ < 0)
     this->chip_fd_ = open_chip_(this->chip_path_);
   if (this->chip_fd_ < 0) {
@@ -208,7 +208,7 @@ void LinuxGPIOPin::attach_interrupt(void (*func)(void *), void *arg, gpio::Inter
   ESP_LOGD(TAG, "Attached interrupt on pin=%u (type=%d)", this->pin_, (int) type);
 }
 
-void LinuxGPIOPin::detach_interrupt() const {
+void HostGPIOPin::detach_interrupt() const {
   if (this->line_fd_ < 0)
     return;
   GPIOAlertThread::instance().remove(this->line_fd_);
@@ -216,22 +216,11 @@ void LinuxGPIOPin::detach_interrupt() const {
   this->line_fd_ = -1;
 }
 
-size_t LinuxGPIOPin::dump_summary(char *buffer, size_t len) const {
+size_t HostGPIOPin::dump_summary(char *buffer, size_t len) const {
   return snprintf(buffer, len, "GPIO%u (%s)", this->pin_, this->chip_path_.c_str());
 }
 
-struct ISRPinArg {
-  uint8_t pin;
-  bool inverted;
-};
-
-ISRInternalGPIOPin LinuxGPIOPin::to_isr() const {
-  // No ISR context on the host; the arg only carries pin/inverted for readback.
-  auto *arg = new ISRPinArg{};  // NOLINT(cppcoreguidelines-owning-memory)
-  arg->pin = this->pin_;
-  arg->inverted = this->inverted_;
-  return ISRInternalGPIOPin((void *) arg);
-}
+ISRInternalGPIOPin HostGPIOPin::to_isr() const { return ISRInternalGPIOPin(this); }
 
 // --- GPIOAlertThread: one poll thread for every edge-sensitive line fd -------
 GPIOAlertThread &GPIOAlertThread::instance() {
@@ -335,7 +324,16 @@ void GPIOAlertThread::run_() {
   }
 }
 
-}  // namespace linux_gpio
+}  // namespace host
+
+bool ISRInternalGPIOPin::digital_read() { return static_cast<host::HostGPIOPin *>(this->arg_)->digital_read(); }
+void ISRInternalGPIOPin::digital_write(bool value) {
+  static_cast<host::HostGPIOPin *>(this->arg_)->digital_write(value);
+}
+void ISRInternalGPIOPin::pin_mode(gpio::Flags flags) {
+  static_cast<host::HostGPIOPin *>(this->arg_)->pin_mode(flags);
+}
+void ISRInternalGPIOPin::clear_interrupt() {}
 }  // namespace esphome
 
 #endif  // defined(__linux__)

@@ -1,10 +1,10 @@
 # esphome-host-linux
 
-ESPHome external components that fill in the stubbed hardware HAL of ESPHome's `host` platform with Linux kernel interfaces, so the existing sensor and network catalog runs natively on a Raspberry Pi (or any Linux SBC).
+ESPHome components for Linux single-board computers. Connect sensors and actuators to a Raspberry Pi with GPIO, SPI, I2C, SocketCAN and Bluetooth.
 
-## Why
+## How it works
 
-ESPHome's `host` platform compiles configs to a native Linux binary but stubs out GPIO, I2C, SPI, UART, networking, and BLE. Roughly 300 sensor and display drivers are written against the platform-agnostic HAL (`I2CBus`, `SPIDelegate`, `InternalGPIOPin`, `UARTComponent`) and would Just Work if those surfaces were backed by Linux char devices. This project provides those backings, plus host shims for `web_server`, `mqtt`, and `esp32_ble_tracker` so the upstream components run unmodified.
+The components use the Linux kernel interfaces and BlueZ to run ESPHome devices on the `host` platform. They also support the ESPHome web server and MQTT. The build adapts generated sources in the device build directory and leaves the installed ESPHome package unchanged.
 
 ## What works
 
@@ -16,19 +16,19 @@ ESPHome's `host` platform compiles configs to a native Linux binary but stubs ou
 - **`linux_w1`** -- 1-Wire via kernel `/sys/bus/w1/`. DS18B20 and friends.
 - **`linux_time`** -- expose the kernel wall clock as a `time:` platform.
 - **UART** -- ESPHome's upstream `uart:` already handles `port: /dev/ttyXXX` on host.
-- **`web_server`** -- upstream component runs unmodified; we ship a `web_server_base` shadow that provides an `AsyncWebServer` shim over POSIX sockets.
-- **`mqtt`** -- upstream component runs unmodified; the host backend wraps libmosquitto.
-- **`esp32_ble_tracker`** -- shadowed for host; backed by a Linux HCI raw socket scanner. Stock `ble_presence` / `ble_rssi` sensors work.
+- **`web_server`** -- serves the ESPHome UI, REST endpoints and event stream over POSIX sockets. For authentication use `auth.type: basic`. Digest authentication is unsupported on host.
+- **`mqtt`** -- uses libmosquitto for the host transport.
+- **`esp32_ble_tracker`** -- scans via BlueZ D-Bus or raw HCI and forwards advertisements to BLE sensors, GATT clients and Bluetooth proxy.
 
 Tested on Pi 5 (Debian 13 trixie, kernel 6.12). CI also compiles every example on plain ubuntu-latest.
 
 ## Requirements
 
-Pi OS Bookworm, Debian 12, or any distro with the same toolchain. The `scripts/pi-bootstrap.sh` script handles the lot:
+Use Python 3.12 or newer and a C++20 compiler, for example on Raspberry Pi OS Trixie or Debian 13. ESPHome 2026.12.2 builds host binaries with Ninja. Install the following dependencies or use `make bootstrap` on a Pi.
 
-- `libmosquitto-dev`, `bluez`, `libcap2-bin`, `build-essential` (no lgpio needed -- `linux_gpio` talks to the kernel GPIO chardev directly)
+- `libmosquitto-dev`, `libsystemd-dev`, `libmbedtls-dev`, `ninja-build`, `bluez`, `libcap2-bin`, `build-essential` (no lgpio needed -- `linux_gpio` talks to the kernel GPIO chardev directly)
 - User in the `gpio`, `i2c`, `spi`, `dialout` groups
-- ESPHome installed in a venv
+- ESPHome installed in a venv with `pip install -r requirements.txt`
 
 For BLE, the compiled binary needs `cap_net_admin,cap_net_raw`. After every `esphome compile`:
 
