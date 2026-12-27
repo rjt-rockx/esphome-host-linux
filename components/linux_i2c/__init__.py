@@ -1,5 +1,6 @@
 import logging
 from pathlib import Path
+from runpy import run_path
 
 import esphome.codegen as cg
 from esphome.components import i2c as _upstream_i2c
@@ -7,7 +8,6 @@ import esphome.config_validation as cv
 from esphome import final_validate as fv
 from esphome.const import CONF_ID, CONF_SCAN
 from esphome.core import CORE, CoroPriority, coroutine_with_priority
-from esphome.helpers import copy_file_if_changed
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -100,22 +100,6 @@ def _final_validate(config):
 FINAL_VALIDATE_SCHEMA = _final_validate
 
 
-def _ensure_host_patch_script():
-    """Register the shared host-patch pre-script. Fixes upstream sources that
-    misbehave on host (e.g. ssieb seesaw's missing inter-transaction delay)."""
-    script_src = (
-        Path(__file__).parent.parent / "web_server_base" / "patch_web_server.py.script"
-    )
-    if not script_src.exists():
-        return
-    script_dst = CORE.relative_build_path("patch_web_server.py")
-    copy_file_if_changed(script_src, script_dst)
-    existing = CORE.platformio_options.get("extra_scripts", []) or []
-    if "pre:patch_web_server.py" in existing:
-        return
-    CORE.add_platformio_option("extra_scripts", ["pre:patch_web_server.py"])
-
-
 @coroutine_with_priority(CoroPriority.BUS)
 async def to_code(config):
     _LOGGER.warning(
@@ -138,4 +122,4 @@ async def to_code(config):
     cg.add(var.set_device(config[CONF_DEVICE]))
     cg.add(var.set_scan(config[CONF_SCAN]))
     if CORE.is_host:
-        _ensure_host_patch_script()
+        run_path(Path(__file__).parents[1] / "linux_compat/build.py")

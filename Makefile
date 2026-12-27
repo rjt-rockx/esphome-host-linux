@@ -30,7 +30,8 @@ sync: _require-pi ## Rsync repo to the Pi
 
 bootstrap: _require-pi ## One-time Pi setup (deps + esphome venv)
 	scp scripts/pi-bootstrap.sh $(PI):/tmp/
-	ssh -t $(PI) "bash /tmp/pi-bootstrap.sh"
+	scp requirements.txt $(PI):/tmp/esphome-host-requirements.txt
+	ssh -t $(PI) "bash /tmp/pi-bootstrap.sh /tmp/esphome-host-requirements.txt"
 
 compile: sync ## Compile on the Pi without running
 	ssh -t $(PI) "cd $(HOST_DIR) && ~/esphome-venv/bin/esphome compile $(EXAMPLE)"

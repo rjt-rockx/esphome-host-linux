@@ -71,6 +71,9 @@ class MQTTBackendHost final : public MQTTBackend {
   bool unsubscribe(const char *topic) override;
   bool publish(const char *topic, const char *payload, size_t length, uint8_t qos, bool retain) override;
 
+  bool publish_tracked(const MQTTMessage &message) override;
+  bool publish_acknowledged() const override { return this->acknowledged_.load(); }
+
   // TLS hooks: accepted and stored but not wired into libmosquitto. Host MQTT
   // deployments typically use a local or LAN broker without TLS.
   void set_ca_certificate(const char *cert) {
@@ -96,6 +99,10 @@ class MQTTBackendHost final : public MQTTBackend {
   static void s_on_message(::mosquitto *m, void *userdata, const ::mosquitto_message *msg);
 
   ::mosquitto *mosq_{nullptr};
+  // Separate from mu_: disconnect holds mu_ while joining the callback thread.
+  std::mutex ack_mu_;
+  int tracked_mid_{0};
+  std::atomic<bool> acknowledged_{false};
   std::atomic<bool> connected_{false};
   std::atomic<bool> want_disconnect_{false};
   std::atomic<bool> loop_started_{false};

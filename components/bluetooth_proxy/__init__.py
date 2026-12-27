@@ -74,4 +74,7 @@ async def to_code(config):
         cg.add(var.register_connection(connection_var))
         await esp32_ble_tracker.register_client(connection_var, connection_conf)
 
+    # The host proxy implements the GATT handlers even in passive mode.
+    # ESPHome gates those protobuf message types separately from scanning.
+    cg.add_define("USE_BLUETOOTH_PROXY_CONNECTIONS")
     cg.add_define("USE_BLUETOOTH_PROXY")

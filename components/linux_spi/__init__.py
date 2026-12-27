@@ -1,3 +1,6 @@
+from pathlib import Path
+from runpy import run_path
+
 import esphome.codegen as cg
 from esphome.components import spi as _upstream_spi
 import esphome.config_validation as cv
@@ -12,13 +15,7 @@ MULTI_CONF = True
 CONF_DEVICE = "device"
 DEFAULT_DEVICE = "/dev/spidev0.0"
 
-linux_spi_ns = cg.esphome_ns.namespace("linux_spi")
 spi_ns = cg.esphome_ns.namespace("spi")
-LinuxSPIComponent = linux_spi_ns.class_(
-    "LinuxSPIComponent",
-    spi_ns.class_("SPIComponent"),
-    cg.Component,
-)
 
 # Teach upstream's spi component about host. The top-level CONFIG_SCHEMA
 # requires clk/miso/mosi pins and restricts the platform list; the to_code
@@ -59,7 +56,7 @@ if not getattr(_upstream_spi, _PATCHED_FLAG, False):
 
 CONFIG_SCHEMA = cv.Schema(
     {
-        cv.GenerateID(): cv.declare_id(LinuxSPIComponent),
+        cv.GenerateID(): cv.declare_id(_upstream_spi.SPIComponent),
         cv.Optional(CONF_DEVICE, default=DEFAULT_DEVICE): cv.string,
     }
 ).extend(cv.COMPONENT_SCHEMA)
@@ -71,4 +68,8 @@ async def to_code(config):
     cg.add_global(spi_ns.using)
     var = cg.new_Pvariable(config[CONF_ID])
     await cg.register_component(var, config)
-    cg.add(var.set_device(config[CONF_DEVICE]))
+    run_path(Path(__file__).parents[1] / "linux_compat/build.py")
+    cg.add(var.set_interface_name(config[CONF_DEVICE]))
+    cg.add(var.set_interface(cg.RawExpression("nullptr")))
+    # The clock pin is driven by the kernel.
+    cg.add(var.set_clk(cg.RawExpression("new spi::NullPin()")))

@@ -2,7 +2,7 @@
 
 #ifdef USE_HOST
 
-#include "esphome/core/hal.h"
+#include "esphome/core/gpio_pin.h"
 
 #include <atomic>
 #include <mutex>
@@ -11,7 +11,7 @@
 #include <vector>
 
 namespace esphome {
-namespace linux_gpio {
+namespace host {
 
 // Chip fd cache: each /dev/gpiochipN is opened once and shared across pins on
 // that chip. Small set -> linear scan, not std::map.
@@ -55,7 +55,7 @@ class GPIOAlertThread {
 // Drop-in replacement for the host/gpio.h HostGPIOPin stub: drives real Linux
 // GPIO via the character-device v2 ABI (<linux/gpio.h>), no external library.
 // Kernel 5.10+ required for v2 (all Pi OS Bookworm+ hardware satisfies this).
-class LinuxGPIOPin : public InternalGPIOPin {
+class HostGPIOPin final : public GPIOPin {
  public:
   void set_pin(uint8_t pin) { this->pin_ = pin; }
   void set_chip_path(std::string path) { this->chip_path_ = std::move(path); }
@@ -68,14 +68,18 @@ class LinuxGPIOPin : public InternalGPIOPin {
   bool digital_read() override;
   void digital_write(bool value) override;
   size_t dump_summary(char *buffer, size_t len) const override;
-  void detach_interrupt() const override;
-  ISRInternalGPIOPin to_isr() const override;
-  uint8_t get_pin() const override { return this->pin_; }
+  bool is_internal() override { return true; }
+  void detach_interrupt() const;
+  template<typename T> void attach_interrupt(void (*func)(T *), T *arg, gpio::InterruptType type) const {
+    this->attach_interrupt_(reinterpret_cast<void (*)(void *)>(func), arg, type);
+  }
+  ISRInternalGPIOPin to_isr() const;
+  uint8_t get_pin() const { return this->pin_; }
   gpio::Flags get_flags() const override { return this->flags_; }
-  bool is_inverted() const override { return this->inverted_; }
+  bool is_inverted() const { return this->inverted_; }
 
  protected:
-  void attach_interrupt(void (*func)(void *), void *arg, gpio::InterruptType type) const override;
+  void attach_interrupt_(void (*func)(void *), void *arg, gpio::InterruptType type) const;
 
   // Opens /dev/gpiochipN, caching the fd globally.
   static int open_chip_(const std::string &path);
@@ -94,7 +98,7 @@ class LinuxGPIOPin : public InternalGPIOPin {
   bool output_value_{false};  // last raw level driven, restored across reconfigure
 };
 
-}  // namespace linux_gpio
+}  // namespace host
 }  // namespace esphome
 
 #endif  // USE_HOST

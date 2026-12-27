@@ -15,6 +15,7 @@ sudo apt-get install -y \
   python3-pip \
   python3-venv \
   python3-dev \
+  ninja-build \
   build-essential \
   git
 
@@ -29,7 +30,7 @@ if [ ! -d "$HOME/esphome-venv" ]; then
   python3 -m venv "$HOME/esphome-venv"
 fi
 "$HOME/esphome-venv/bin/pip" install --upgrade pip wheel
-"$HOME/esphome-venv/bin/pip" install --upgrade esphome
+"$HOME/esphome-venv/bin/pip" install --upgrade -r "${1:-$(dirname "$0")/../requirements.txt}"
 
 echo "=== versions ==="
 "$HOME/esphome-venv/bin/esphome" version

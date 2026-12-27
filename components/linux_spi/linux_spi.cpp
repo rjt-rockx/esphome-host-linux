@@ -119,38 +119,43 @@ void LinuxSPIDelegate::write16(uint16_t data) {
   this->do_transfer_(buf, nullptr, 2);
 }
 
-void LinuxSPIComponent::setup() {
-  this->fd_ = open(this->device_path_.c_str(), O_RDWR);
-  if (this->fd_ < 0) {
+}  // namespace linux_spi
+
+namespace spi {
+
+// SPIInterface is a void pointer on host. Store a pointer to this bus's
+// descriptor so different spidev paths can be used in the same build.
+bool SPIComponent::setup_hw_bus_() {
+  using linux_spi::TAG;
+  int fd = open(this->interface_name_, O_RDWR);
+  if (fd < 0) {
     int err = errno;
     if (err == ENOENT) {
       ESP_LOGE(TAG, "[%s] device not found (enable the SPI overlay, e.g. dtparam=spi=on)",
-               this->device_path_.c_str());
+               this->interface_name_);
     } else if (err == EACCES) {
-      ESP_LOGE(TAG, "[%s] permission denied (add user to 'spi' group)", this->device_path_.c_str());
+      ESP_LOGE(TAG, "[%s] permission denied (add user to 'spi' group)", this->interface_name_);
     } else {
-      ESP_LOGE(TAG, "[%s] failed to open: %s", this->device_path_.c_str(), strerror(err));
+      ESP_LOGE(TAG, "[%s] failed to open: %s", this->interface_name_, strerror(err));
     }
-    this->mark_failed();
-    return;
+    return false;
   }
 
   uint8_t bits = 8;
-  if (ioctl(this->fd_, SPI_IOC_WR_BITS_PER_WORD, &bits) < 0)
+  if (ioctl(fd, SPI_IOC_WR_BITS_PER_WORD, &bits) < 0)
     ESP_LOGW(TAG, "SPI_IOC_WR_BITS_PER_WORD failed: %s", strerror(errno));
 
-  // Drive the spidev fd directly; no GPIO pin setup needed.
-  this->spi_bus_ = new LinuxSPIBus(this->fd_);  // NOLINT(cppcoreguidelines-owning-memory)
-  ESP_LOGI(TAG, "Opened %s (fd=%d)", this->device_path_.c_str(), this->fd_);
+  this->interface_ = new int(fd);  // Bus lives for the lifetime of the application.
+  ESP_LOGI(TAG, "Opened %s (fd=%d)", this->interface_name_, fd);
+  return true;
 }
 
-void LinuxSPIComponent::dump_config() {
-  ESP_LOGCONFIG(TAG, "SPI (Linux spidev) bus:");
-  ESP_LOGCONFIG(TAG, "  Device: %s", this->device_path_.c_str());
-  ESP_LOGCONFIG(TAG, "  fd: %d", this->fd_);
+SPIDelegate *SPIComponent::new_hw_delegate_(uint32_t data_rate, SPIBitOrder bit_order, SPIMode mode, GPIOPin *cs_pin,
+                                            bool release_device, bool write_only) {
+  return new linux_spi::LinuxSPIDelegate(*static_cast<int *>(this->interface_), data_rate, bit_order, mode, cs_pin);
 }
 
-}  // namespace linux_spi
+}  // namespace spi
 }  // namespace esphome
 
 #endif  // USE_HOST

@@ -7,6 +7,7 @@
 #include "esphome/core/helpers.h"
 
 #include "esphome/components/esp32_ble/ble_uuid.h"
+#include "esphome/components/ble_device_base/ble_device.h"
 
 #include <atomic>
 #include <condition_variable>
@@ -300,6 +301,11 @@ class ESP32BLETracker : public Component {
   void dump_config() override;
   float get_setup_priority() const override;
 
+  // Native ESPHome sensors now subscribe through the platform-neutral hub.
+  void register_listener(ble_device_base::ESPBTDeviceListener *listener) {
+    this->sensor_listeners_.push_back(listener);
+  }
+
   void register_listener(ESPBTDeviceListener *listener) {
     listener->set_parent(this);
     this->listeners_.push_back(listener);
@@ -350,6 +356,7 @@ class ESP32BLETracker : public Component {
   bool use_hci_backend_{false};
 
   std::vector<ESPBTDeviceListener *> listeners_;
+  std::vector<ble_device_base::ESPBTDeviceListener *> sensor_listeners_;
   std::vector<BLEScannerStateListener *> scanner_state_listeners_;
   std::vector<ESPBTClient *> clients_;
   uint8_t state_version_{0};

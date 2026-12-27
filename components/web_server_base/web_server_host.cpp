@@ -7,6 +7,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <strings.h>
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -301,8 +302,26 @@ std::string AsyncWebServerRequest::arg(const char *name) {
 }
 
 #ifdef USE_WEBSERVER_AUTH
-bool AsyncWebServerRequest::authenticate(const char *, const char *) const { return true; }
-void AsyncWebServerRequest::requestAuthentication(const char *) const {}
+bool AsyncWebServerRequest::authenticate(const char *basic_auth_hash) const {
+  if (basic_auth_hash == nullptr)
+    return true;
+  auto header = this->get_header("authorization");
+  if (!header.has_value())
+    return false;
+  static constexpr const char *PREFIX = "Basic ";
+  static constexpr size_t PREFIX_LEN = 6;
+  if (header->size() <= PREFIX_LEN || strncasecmp(header->c_str(), PREFIX, PREFIX_LEN) != 0)
+    return false;
+  return header->compare(PREFIX_LEN, std::string::npos, basic_auth_hash) == 0;
+}
+
+void AsyncWebServerRequest::requestAuthentication(const char *realm) {
+  char challenge[96];
+  snprintf(challenge, sizeof(challenge), "Basic realm=\"%s\"", realm != nullptr ? realm : "Login Required");
+  auto *r = this->beginResponse(401, "text/plain", std::string("Unauthorized"));
+  r->addHeader("WWW-Authenticate", challenge);
+  this->send(r);
+}
 #endif
 
 // ---------------------------------------------------------------------------
@@ -513,198 +532,59 @@ void AsyncWebServer::send_simple_(int fd, int code, const char *reason, const ch
 }
 
 // ---------------------------------------------------------------------------
-// AsyncEventSource (SSE)
-// ---------------------------------------------------------------------------
+// ESPHome handles SSE framing and backpressure. The accept thread hands off
+// the connected descriptor before the main loop starts using it.
 #ifdef USE_WEBSERVER
-
-AsyncEventSource::~AsyncEventSource() {
-  std::lock_guard<std::mutex> g(this->sessions_mu_);
-  for (auto *s : this->sessions_)
-    delete s;
-  this->sessions_.clear();
-}
-
-void AsyncEventSource::handleRequest(AsyncWebServerRequest *request) {
-  // Take ownership of the socket fd and create a long-lived SSE session.
-  // The session lives in this->sessions_ and is serviced by loop() each tick.
-  auto *session = new AsyncEventSourceResponse(request, this, this->web_server_);
-  {
-    std::lock_guard<std::mutex> g(this->sessions_mu_);
-    this->sessions_.push_back(session);
-  }
-  if (this->on_connect_)
-    this->on_connect_(session);
-  // The web server stops looping when no SSE clients are connected; wake it so
-  // subsequent ticks service this session.
-  this->web_server_->enable_loop_soon_any_context();
-}
-
-bool AsyncEventSource::loop() {
-  std::vector<AsyncEventSourceResponse *> snapshot;
-  {
-    std::lock_guard<std::mutex> g(this->sessions_mu_);
-    snapshot = this->sessions_;
-  }
-  for (auto *s : snapshot)
-    s->loop();
-  // GC dead sessions.
-  std::vector<AsyncEventSourceResponse *> dead;
-  {
-    std::lock_guard<std::mutex> g(this->sessions_mu_);
-    auto it = this->sessions_.begin();
-    while (it != this->sessions_.end()) {
-      if ((*it)->fd_ < 0) {
-        dead.push_back(*it);
-        it = this->sessions_.erase(it);
-      } else {
-        ++it;
-      }
-    }
-  }
-  for (auto *d : dead) {
-    if (this->on_disconnect_)
-      this->on_disconnect_(d);
-    delete d;
-  }
-  return !this->sessions_.empty();
-}
-
-void AsyncEventSource::try_send_nodefer(const char *message, const char *event, uint32_t id, uint32_t reconnect) {
-  std::lock_guard<std::mutex> g(this->sessions_mu_);
-  for (auto *s : this->sessions_)
-    s->try_send_nodefer(message, event, id, reconnect);
-}
-
-void AsyncEventSource::deferrable_send_state(void *source, const char *event_type,
-                                             message_generator_t *message_generator) {
-  std::lock_guard<std::mutex> g(this->sessions_mu_);
-  for (auto *s : this->sessions_)
-    s->deferrable_send_state(source, event_type, message_generator);
-}
-
-AsyncEventSourceResponse::AsyncEventSourceResponse(AsyncWebServerRequest *request, AsyncEventSource *server,
-                                                   esphome::web_server::WebServer *ws)
-    : server_(server), web_server_(ws), entities_iterator_(ws, server) {
+void AsyncStreamResponse::begin(AsyncWebServerRequest *request, const char *status, const char *content_type,
+                                std::span<const HttpHeader> headers, const char *body) {
   this->fd_ = request->take_fd_();
-  // Write SSE headers.
-  const char *hdr =
-      "HTTP/1.1 200 OK\r\n"
-      "Content-Type: text/event-stream\r\n"
-      "Cache-Control: no-cache\r\n"
-      "Connection: keep-alive\r\n"
-      "Access-Control-Allow-Origin: *\r\n"
-      "X-Accel-Buffering: no\r\n"
-      "\r\n";
-  if (!send_all_(this->fd_, hdr, std::strlen(hdr))) {
-    ::close(this->fd_);
-    this->fd_ = -1;
-    return;
-  }
-  // Seed the entities iterator so initial state gets dumped as we loop().
-  this->entities_iterator_.begin(true);
+  auto send_head = [this](iovec *iov, int count) {
+    for (int i = 0; i < count; ++i) {
+      if (!send_all_(this->fd_, static_cast<const char *>(iov[i].iov_base), iov[i].iov_len))
+        return false;
+    }
+    return true;
+  };
+  if (!web_server_base::write_stream_head<iovec>(send_head, status, content_type, headers,
+                                                 DefaultHeaders::Instance().headers(), body))
+    this->close();
 }
 
-bool AsyncEventSourceResponse::send_raw_(const std::string &chunk) {
-  std::lock_guard<std::mutex> g(this->fd_mu_);
-  if (this->fd_ < 0)
-    return false;
-  if (!send_all_(this->fd_, chunk.data(), chunk.size())) {
-    ::close(this->fd_);
-    this->fd_ = -1;
-    return false;
+ssize_t AsyncStreamResponse::write(const void *data, size_t len) {
+  iovec item{const_cast<void *>(data), len};
+  return this->write(&item, 1);
+}
+
+ssize_t AsyncStreamResponse::write(iovec *iov, int count) {
+  msghdr msg{};
+  msg.msg_iov = iov;
+  msg.msg_iovlen = count;
+  ssize_t n = ::sendmsg(this->fd_, &msg, MSG_NOSIGNAL | MSG_DONTWAIT);
+  if (n > 0) {
+    this->stall_.clear();
+    return n;
   }
+  if (n < 0 && (errno == EWOULDBLOCK || errno == EAGAIN || errno == EINTR)) {
+    return this->stall_or_close_(LOG_STR("without send progress")) ? -1 : 0;
+  }
+  this->close();
+  return -1;
+}
+
+bool AsyncStreamResponse::stall_or_close_(const LogString *reason) {
+  if (!this->stall_.start_or_expired(millis(), 30000))
+    return false;
+  ESP_LOGW(TAG, "Closing stuck stream %s", LOG_STR_ARG(reason));
+  this->close();
   return true;
 }
 
-static std::string build_sse_frame_(const char *message, const char *event, uint32_t id, uint32_t reconnect) {
-  std::string frame;
-  if (event != nullptr && *event != '\0') {
-    frame += "event: ";
-    frame += event;
-    frame += "\n";
-  }
-  if (id != 0) {
-    char b[32];
-    std::snprintf(b, sizeof(b), "id: %u\n", id);
-    frame += b;
-  }
-  if (reconnect != 0) {
-    char b[32];
-    std::snprintf(b, sizeof(b), "retry: %u\n", reconnect);
-    frame += b;
-  }
-  // Message body — escape any embedded newlines into "data: <chunk>\n" per line.
-  const char *p = message;
-  while (true) {
-    const char *nl = std::strchr(p, '\n');
-    frame += "data: ";
-    if (nl == nullptr) {
-      frame += p;
-      frame += "\n";
-      break;
-    }
-    frame.append(p, static_cast<size_t>(nl - p));
-    frame += "\n";
-    p = nl + 1;
-  }
-  frame += "\n";
-  return frame;
-}
-
-bool AsyncEventSourceResponse::try_send_nodefer(const char *message, const char *event, uint32_t id,
-                                                uint32_t reconnect) {
-  return this->send_raw_(build_sse_frame_(message, event, id, reconnect));
-}
-
-void AsyncEventSourceResponse::deq_push_back_with_dedup_(void *source, message_generator_t *message_generator) {
-  DeferredEvent ev{source, message_generator};
-  for (auto &existing : this->deferred_queue_) {
-    if (existing == ev)
-      return;
-  }
-  this->deferred_queue_.push_back(ev);
-}
-
-void AsyncEventSourceResponse::deferrable_send_state(void *source, const char *event_type,
-                                                     message_generator_t *message_generator) {
-  // Enqueue; process_deferred_queue_() drains it in loop().
-  this->deq_push_back_with_dedup_(source, message_generator);
-  // event_type is ignored: the message generators already encode it.
-  (void) event_type;
-}
-
-void AsyncEventSourceResponse::process_deferred_queue_() {
-  while (!this->deferred_queue_.empty()) {
-    if (this->fd_ < 0)
-      return;
-    auto ev = this->deferred_queue_.front();
-    auto buf = ev.message_generator_(this->web_server_, ev.source_);
-    if (buf.size() > 0) {
-      auto frame = build_sse_frame_(buf.c_str(), "state", 0, 0);
-      if (!this->send_raw_(frame))
-        return;
-    }
-    this->deferred_queue_.erase(this->deferred_queue_.begin());
+void AsyncStreamResponse::close() {
+  if (this->fd_ >= 0) {
+    ::close(this->fd_);
+    this->fd_ = -1;
   }
 }
-
-void AsyncEventSourceResponse::process_buffer_() {
-  // Iterate entities; for each, generate a "state" event and push to queue.
-  // Loop is bounded per tick to avoid starving the event loop.
-  for (int i = 0; i < 16; i++) {
-    if (this->entities_iterator_.completed())
-      break;
-    this->entities_iterator_.advance();
-  }
-}
-
-void AsyncEventSourceResponse::loop() {
-  if (this->fd_ < 0)
-    return;
-  this->process_buffer_();
-  this->process_deferred_queue_();
-}
-
 #endif  // USE_WEBSERVER
 
 }  // namespace web_server_idf

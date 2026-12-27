@@ -36,34 +36,6 @@ class LinuxSPIDelegate : public spi::SPIDelegate {
   uint8_t bits_per_word_{8};
 };
 
-class LinuxSPIBus : public spi::SPIBus {
- public:
-  explicit LinuxSPIBus(int fd) : spi::SPIBus(), fd_(fd) {}
-
-  spi::SPIDelegate *get_delegate(uint32_t data_rate, spi::SPIBitOrder bit_order, spi::SPIMode mode, GPIOPin *cs_pin,
-                                 bool release_device, bool write_only) override {
-    return new LinuxSPIDelegate(this->fd_, data_rate, bit_order, mode, cs_pin);
-  }
-
-  bool is_hw() override { return true; }
-
- protected:
-  int fd_{-1};
-};
-
-class LinuxSPIComponent : public spi::SPIComponent {
- public:
-  void set_device(std::string device) { device_path_ = std::move(device); }
-
-  void setup() override;
-  void dump_config() override;
-  float get_setup_priority() const override { return setup_priority::BUS; }
-
- protected:
-  std::string device_path_;
-  int fd_{-1};
-};
-
 }  // namespace linux_spi
 }  // namespace esphome
 

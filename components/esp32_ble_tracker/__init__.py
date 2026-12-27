@@ -11,16 +11,14 @@ Automation triggers are accepted but currently no-op.
 
 from __future__ import annotations
 
-from pathlib import Path
-
 from esphome import automation
 import esphome.codegen as cg
-from esphome.components import esp32_ble
+from esphome.components import ble_device_base
 from esphome.components.esp32_ble import (
-    bt_uuid,
-    bt_uuid16_format,
-    bt_uuid32_format,
-    bt_uuid128_format,
+    bt_uuid as bt_uuid,
+    bt_uuid16_format as bt_uuid16_format,
+    bt_uuid32_format as bt_uuid32_format,
+    bt_uuid128_format as bt_uuid128_format,
 )
 import esphome.config_validation as cv
 from esphome.const import (
@@ -30,19 +28,17 @@ from esphome.const import (
     CONF_ID,
     CONF_INTERVAL,
     CONF_MAC_ADDRESS,
-    CONF_MANUFACTURER_ID,
     CONF_ON_BLE_ADVERTISE,
     CONF_ON_BLE_MANUFACTURER_DATA_ADVERTISE,
     CONF_ON_BLE_SERVICE_DATA_ADVERTISE,
-    CONF_SERVICE_UUID,
     CONF_TRIGGER_ID,
 )
 from esphome.core import CORE
-from esphome.helpers import copy_file_if_changed
 
 CODEOWNERS = ["@rjt-rockx"]
 DEPENDENCIES = []
-AUTO_LOAD = ["esp32_ble"]
+AUTO_LOAD = ["esp32_ble", "ble_device_base"]
+ble_device_base.register_hub_provider("esp32_ble_tracker")
 
 CONF_ESP32_BLE_ID = "esp32_ble_id"
 CONF_SCAN_PARAMETERS = "scan_parameters"
@@ -52,7 +48,9 @@ CONF_HCI_DEVICE = "hci_device"
 CONF_HCI_BACKEND = "hci_backend"
 
 esp32_ble_tracker_ns = cg.esphome_ns.namespace("esp32_ble_tracker")
-ESP32BLETracker = esp32_ble_tracker_ns.class_("ESP32BLETracker", cg.Component)
+ESP32BLETracker = esp32_ble_tracker_ns.class_(
+    "ESP32BLETracker", cg.Component, ble_device_base.BLEHub
+)
 ESPBTDeviceListener = esp32_ble_tracker_ns.class_("ESPBTDeviceListener")
 ESPBTClient = esp32_ble_tracker_ns.class_("ESPBTClient", ESPBTDeviceListener)
 ESPBTDevice = esp32_ble_tracker_ns.class_("ESPBTDevice")
@@ -177,26 +175,6 @@ async def to_code(config):
         # libmbedcrypto provides the AES-CCM used by advertisement parsers (e.g.
         # xiaomi_ble) that decrypt payloads.
         cg.add_build_flag("-lmbedcrypto")
-        _ensure_ble_patch_script()
-
-
-def _ensure_ble_patch_script():
-    """Copy patch_web_server.py.script into the build dir and register it as a
-    pre-script (which also patches USE_ESP32 guards in ble_presence / ble_rssi to
-    accept USE_HOST). Idempotent: skips re-registering if already present."""
-    script_src = (
-        Path(__file__).parent.parent
-        / "web_server_base"
-        / "patch_web_server.py.script"
-    )
-    if not script_src.exists():
-        return
-    script_dst = CORE.relative_build_path("patch_web_server.py")
-    copy_file_if_changed(script_src, script_dst)
-    existing = CORE.platformio_options.get("extra_scripts", []) or []
-    if "pre:patch_web_server.py" in existing:
-        return
-    CORE.add_platformio_option("extra_scripts", ["pre:patch_web_server.py"])
 
 
 async def register_ble_device(var, config):

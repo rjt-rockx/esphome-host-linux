@@ -279,11 +279,11 @@ class BluezMock:
         dbus_obj = self.bus.get_object("org.freedesktop.DBus", "/org/freedesktop/DBus")
         names = dbus_obj.ListNames(dbus_interface="org.freedesktop.DBus")
         for name in names:
-            if not name.startswith(":"):
+            if not name.startswith(":") or name == self.bus.get_unique_name():
                 continue
             try:
-                obj = self.bus.get_object(name, adv_path)
-                props = obj.GetAll(LE_ADV, dbus_interface=PROPS_IFACE)
+                obj = self.bus.get_object(name, adv_path, introspect=False)
+                props = obj.GetAll(LE_ADV, dbus_interface=PROPS_IFACE, timeout=1)
                 return dict(props)
             except dbus.exceptions.DBusException:
                 continue

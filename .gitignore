@@ -67,12 +67,14 @@ components/mqtt/mqtt_light.cpp
 components/mqtt/mqtt_light.h
 components/mqtt/mqtt_lock.cpp
 components/mqtt/mqtt_lock.h
+components/mqtt/mqtt_message_queue.h
 components/mqtt/mqtt_number.cpp
 components/mqtt/mqtt_number.h
 components/mqtt/mqtt_select.cpp
 components/mqtt/mqtt_select.h
 components/mqtt/mqtt_sensor.cpp
 components/mqtt/mqtt_sensor.h
+components/mqtt/mqtt_subscription_fingerprint.h
 components/mqtt/mqtt_switch.cpp
 components/mqtt/mqtt_switch.h
 components/mqtt/mqtt_text.cpp
@@ -81,6 +83,7 @@ components/mqtt/mqtt_text_sensor.cpp
 components/mqtt/mqtt_text_sensor.h
 components/mqtt/mqtt_time.cpp
 components/mqtt/mqtt_time.h
+components/mqtt/mqtt_topic_match.h
 components/mqtt/mqtt_update.cpp
 components/mqtt/mqtt_update.h
 components/mqtt/mqtt_valve.cpp
